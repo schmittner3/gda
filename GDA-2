@@ -1,0 +1,181 @@
+import RPi.GPIO as GPIO
+import time
+import threading
+
+GPIO.setwarnings(False)
+
+# Pin-Belegung
+BUTTON_PINS = [2, 3, 4, 17]  # Taster-Pins für jede Linie
+STATUS_LED_PINS = [27, 22, 10, 9]  # Status-LED-Pins für jede Linie
+GAS_VALVE_PINS = [14, 15, 18, 23]  # Gasventil-Pins für jede Linie
+DRINK_VALVE_PINS = [24, 25, 8, 7]  # Getränkeventil-Pins für jede Linie
+DRAIN_VALVE_PINS = [11, 5, 6, 13]  # Ablassventil-Pins für jede Linie
+SENSOR_PINS = [20, 21, 26, 19] #Sensor-Pins für jede Linie
+EMERGENCY_BUTTON_PIN = 12  # NOT-Aus-Taster-Pin
+EMERGENCY_LED_PIN = 16  # NOT-Aus-LED-Pin
+
+# Konstanten für Zeitintervalle (in Sekunden)
+GAS_VALVE_DELAY = 2  # Zeit, bis das Gasventil geschlossen wird (2 Sekunden)
+DRINK_VALVE_DELAY = 0.5  # Zeit, bis das Getränkeventil geöffnet wird (0.5 Sekunden)
+STATUS_LED_DELAY = 3 # Zeit bis die Status LED leuchtet
+DRAIN_VALVE_DELAY_AFTER_SENSOR = 0.5  # Zeit, bis das Ablassventil nach Schließen des Getränkeventils geschlossen wird
+STATUS_LED_DELAY = 3  # Zeit, bis die Status-LED leuchtet (3 Sekunden)
+DEBOUNCE_TIME = 0.5  # Entprellzeit für die Taster (0.2 Sekunden)
+DRAIN_VALVE_OPEN_DELAY = 2 # Zeit bis das Ablassventil geöffnet wird nach dem Öffnen des Getränkeventils
+
+# Variable zur Steuerung des Not-Aus-Modus
+emergency_stop = False
+emergency_lock = threading.Lock()
+
+# Statusvariablen für die Linien
+line_status = [False] * 4
+
+# Initialisierung der GPIO-Pins
+def setup():
+    GPIO.setmode(GPIO.BCM)
+    for button_pin, status_led_pin, gas_valve_pin, drink_valve_pin, drain_valve_pin, sensor_pin in zip(BUTTON_PINS, STATUS_LED_PINS, GAS_VALVE_PINS, DRINK_VALVE_PINS, DRAIN_VALVE_PINS, SENSOR_PINS):
+        GPIO.setup(button_pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)  # Taster als Eingang mit Pull-Up-Widerstand
+        GPIO.setup(status_led_pin, GPIO.OUT)  # Status-LED als Ausgang
+        GPIO.setup(gas_valve_pin, GPIO.OUT)  # Gasventil als Ausgang
+        GPIO.setup(drink_valve_pin, GPIO.OUT)  # Getränkeventil als Ausgang
+        GPIO.setup(drain_valve_pin, GPIO.OUT)  # Ablassventil als Ausgang
+        GPIO.setup(sensor_pin, GPIO.IN, pull_up_down=GPIO.PUD_DOWN) # Sensor als Eingang mit Pull Up Widerstand
+
+    GPIO.setup(EMERGENCY_BUTTON_PIN, GPIO.IN, pull_up_down=GPIO.PUD_UP)  # NOT-Aus-Taster als Eingang mit Pull-Up-Widerstand
+    GPIO.setup(EMERGENCY_LED_PIN, GPIO.OUT)  # NOT-Aus-LED als Ausgang
+
+    # Status-LEDs initial einschalten
+    for status_led_pin in STATUS_LED_PINS:
+        GPIO.output(status_led_pin, GPIO.HIGH)
+
+    print("Setup complete")
+
+# Schließe alle Ventile
+def close_all_valves():
+    for gas_valve_pin, drink_valve_pin, drain_valve_pin in zip(GAS_VALVE_PINS, DRINK_VALVE_PINS, DRAIN_VALVE_PINS):
+        GPIO.output(gas_valve_pin, GPIO.LOW)
+        GPIO.output(drink_valve_pin, GPIO.LOW)
+        GPIO.output(drain_valve_pin, GPIO.HIGH)
+    print("All valves closed")
+
+# Überwacht den Sensorstatus und schließt das Getränkeventil, wenn der Füllstand erreicht ist
+def monitor_sensor(line):
+    while line_status[line]:
+        if GPIO.input(SENSOR_PINS[line]) == GPIO.HIGH: # Wenn der Füllstand erreicht ist
+            print(f"Line {line}: Sensor triggered, closing drink valve")
+            GPIO.output(DRINK_VALVE_PINS[line], GPIO.LOW) # Getränkeventil schließen
+            time.sleep(DRAIN_VALVE_DELAY_AFTER_SENSOR) # Wartezeit, bevor das Ablassventil geschlossen wird
+            
+            line_status[line] = False # Setze den Status der Linie zurück
+            break
+        time.sleep(0.1)
+
+# Starte den Füllvorgang für eine Linie
+def start_filling(line):
+    global emergency_stop
+
+    with emergency_lock:
+        if emergency_stop:
+            print(f"Line {line}: Emergency stop active, aborting filling")
+            return
+
+    # Prüfe, ob die Linie bereits in Betrieb ist
+    if line_status[line]:
+        print(f"Line {line}: Already filling, skipping new request")
+        return
+
+    # Setze den Status der Linie auf "in Betrieb"
+    line_status[line] = True
+
+    # Status-LED ausschalten, während der Füllvorgang läuft
+    GPIO.output(STATUS_LED_PINS[line], GPIO.LOW)
+
+    print(f"Line {line}: Starting filling process")
+
+    # Ventile steuern
+    GPIO.output(DRAIN_VALVE_PINS[line], GPIO.LOW) # Ablassventil schließen
+    print(f"Line {line}: Drain valve closed")
+    GPIO.output(GAS_VALVE_PINS[line], GPIO.HIGH)  # Gasventil öffnen
+    print(f"Line {line}: Gas valve opened")
+    time.sleep(GAS_VALVE_DELAY)  # Warten
+    GPIO.output(GAS_VALVE_PINS[line], GPIO.LOW)  # Gasventil schließen
+    print(f"Line {line}: Gas valve closed")
+    time.sleep(DRINK_VALVE_DELAY)  # Kurze Verzögerung
+
+    GPIO.output(DRINK_VALVE_PINS[line], GPIO.HIGH)  # Getränkeventil öffnen
+    print(f"Line {line}: Drink valve opened")
+    time.sleep(DRAIN_VALVE_OPEN_DELAY)  # Warten
+    GPIO.output(DRAIN_VALVE_PINS[line], GPIO.HIGH)  # Ablassventil öffnen
+    print(f"Line {line}: Drain valve opened")
+
+    # Starte die Überwachung des Sensors in separatem Thread
+    sensor_thread = threading.Thread(target=monitor_sensor, args=(line, ))
+    sensor_thread.start()
+    
+    # Warten bis der Sensor den Füllvorgang beendet
+    sensor_thread.join()
+
+    time.sleep(STATUS_LED_DELAY)  # Warten bis Status-LED leuchten soll
+    GPIO.output(STATUS_LED_PINS[line], GPIO.HIGH)  # Status-LED einschalten
+    print(f"Line {line}: Status LED turned on")
+
+    # Setze den Status der Linie auf "nicht in Betrieb"
+    #line_status[line] = False
+
+# Überwacht die Taster und startet den Füllvorgang
+def monitor_buttons():
+    while True:
+        for line in range(4):
+            if GPIO.input(BUTTON_PINS[line]) == GPIO.LOW and not line_status[line]:  # Überprüfe den Taster und den Status der Linie
+                print(f"Button for line {line} pressed")
+                time.sleep(DEBOUNCE_TIME)  # Entprellzeit
+                if GPIO.input(BUTTON_PINS[line]) == GPIO.LOW:  # Überprüfe erneut nach Entprellzeit
+                    thread = threading.Thread(target=start_filling, args=(line,))
+                    thread.start()
+        time.sleep(0.1)
+
+# Überwacht den Not-Aus-Taster
+def monitor_emergency_button():
+    global emergency_stop
+
+    while True:
+        if GPIO.input(EMERGENCY_BUTTON_PIN) == GPIO.LOW:
+            with emergency_lock:
+                emergency_stop = True
+                GPIO.output(EMERGENCY_LED_PIN, GPIO.HIGH)  # NOT-Aus-LED einschalten
+                close_all_valves()  # Alle Ventile schließen
+                print("Emergency stop activated")
+
+            time.sleep(2)  # Kurze Verzögerung zur Stabilisierung
+
+            while GPIO.input(EMERGENCY_BUTTON_PIN) == GPIO.LOW:
+                time.sleep(0.1)
+
+            with emergency_lock:
+                emergency_stop = False
+                GPIO.output(EMERGENCY_LED_PIN, GPIO.LOW)  # NOT-Aus-LED ausschalten
+                print("Emergency stop deactivated")
+
+        time.sleep(0.1)
+
+# Hauptprogramm
+def main():
+    try:
+        setup()  # GPIO initialisieren
+        print("Starting button and emergency monitor threads")
+
+        button_thread = threading.Thread(target=monitor_buttons)
+        emergency_thread = threading.Thread(target=monitor_emergency_button)
+
+        button_thread.start()
+        emergency_thread.start()
+
+        button_thread.join()
+        emergency_thread.join()
+
+    except KeyboardInterrupt:
+        GPIO.cleanup()  # GPIO aufräumen und beenden
+        print("Program interrupted and GPIO cleaned up")
+
+if __name__ == "__main__":
+    main()
