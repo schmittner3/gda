@@ -103,7 +103,8 @@ Ausnahme: Sind es die Leuchtringe in den Metalltastern, haben diese oft einen ei
 ## Offene Punkte
 
 - [ ] Relaisboard aktiv-Low oder aktiv-High? (Test oben)
-- [ ] Spulenwiderstand der Ventile messen, Netzteilleistung prüfen
+- [x] Spulenwiderstand der Ventile: ca. 20 Ω gemessen (23.12.2026), also ca. 0,55 A bei 10,8 V; 1N4007 reicht
+- [ ] Netzteil: mindestens 5 A nötig (bis zu 8 Ventile gleichzeitig offen), Typenschild prüfen
 - [ ] Ventile bei 10,8 V: öffnen sie zuverlässig unter Druck?
 - [ ] Not-Aus: Öffner vorhanden?
 - [ ] LED-Typ: einfache LED oder Leuchtring im Taster?
